@@ -73,6 +73,7 @@
       <button data-tab="regions" class="active">Регионы</button>
       <button data-tab="sync">Синхронизация 1C</button>
       <button data-tab="contacts">Контакты по региону</button>
+      <button data-tab="autodial">Автообзвон</button>
     </div>
 
     <!-- REGIONS -->
@@ -115,6 +116,27 @@
         <button class="btn small ghost" id="loadContactsBtn">Показать</button>
       </div>
       <div id="contactsTableWrap"></div>
+    </section>
+      <!-- AUTODIAL -->
+    <section class="panel" id="panel-autodial">
+      <div class="toolbar">
+        <h2 style="margin:0;margin-right:auto">Автообзвон по очереди</h2>
+        <button class="btn small ghost" id="refreshAutodialBtn">Обновить</button>
+      </div>
+      <p class="note">Отметьте регион и укажите операторов (внутренние номера через запятую или диапазоном, напр. <b>101, 105, 110-112</b>).
+        У этих операторов в окне появится плитка «Автообзвон» со Старт/Стоп. Клиенты берутся из 1С по области региона:
+        покупали за «месяцев истории», не покупали «дней без закупки», сегодня нет брони.</p>
+      <div class="msg" id="autodialMsg"></div>
+      <div id="autodialTableWrap"></div>
+      <h2 style="margin-top:18px">Операторы в автообзвоне</h2>
+      <div id="autodialOpsWrap"><p class="muted">Нет.</p></div>
+      <div class="toolbar" style="margin-top:18px">
+        <h2 style="margin:0;margin-right:auto">Очередь региона</h2>
+        <select id="autodialQueueRegion"></select>
+        <button class="btn small ghost" id="autodialQueueBtn">Показать</button>
+        <button class="btn small ghost" id="autodialReloadBtn">Перечитать из 1С</button>
+      </div>
+      <div id="autodialQueueWrap"></div>
     </section>
   </main>
 

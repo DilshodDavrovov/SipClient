@@ -66,6 +66,7 @@ document.querySelectorAll('.tabs button').forEach((b) => {
     b.classList.add('active');
     $('panel-' + b.dataset.tab).classList.add('active');
     if (b.dataset.tab === 'sync') refreshSyncStatus();
+    if (b.dataset.tab === 'autodial') refreshAutodial();
   };
 });
 
@@ -283,3 +284,121 @@ $('testRouteBtn').onclick = async () => {
 /* Boot                                                                 */
 /* ------------------------------------------------------------------ */
 if (cfg.backendUrl && cfg.apiKey) connect();
+
+/* ------------------------------------------------------------------ */
+/* Автообзвон — настройки по регионам, операторы, очередь               */
+/* (server/src/autodial.js)                                            */
+/* ------------------------------------------------------------------ */
+const AUTODIAL_STATE = {
+  dialing: 'набор', ringing: 'вызов клиента', in_call: 'разговор', wrapup: 'итог звонка', pause: 'пауза', busy: 'другой звонок',
+  empty: 'некому звонить', loading: 'загрузка списка', error: 'ошибка', stopped: 'остановлен',
+};
+
+async function refreshAutodial() {
+  let data;
+  try { data = await api('/api/autodial/settings'); }
+  catch (e) { showMsg('autodialMsg', 'err', e.message); return; }
+  const num = (r, k, w) => `<input class="f" style="width:${w || 64}px" data-k="${k}" data-r="${r.regionId}" value="${esc(r[k])}" />`;
+  const rows = data.regions.map((r) => {
+    const list = r.list
+      ? (r.list.loading ? 'загрузка…' : r.list.error ? '<span style="color:var(--danger)">' + esc(r.list.error) + '</span>'
+        : r.list.count + ' кл.<br><span class="muted">' + fmtTime(r.list.fetchedAt) + '</span>')
+      : '<span class="muted">—</span>';
+    const noOblast = r.oblast1c ? '' : ' disabled title="у региона не указана область 1С"';
+    return `<tr>
+      <td><label><input type="checkbox" data-k="enabled" data-r="${r.regionId}"${r.enabled ? ' checked' : ''}${noOblast} /> <b>${esc(r.regionName)}</b></label>
+        <br><span class="muted">${esc(r.oblast1c) || 'нет области 1С'}</span></td>
+      <td>${num(r, 'extensions', 150)}</td>
+      <td>${num(r, 'pause_sec')}</td>
+      <td>${num(r, 'max_attempts')}</td>
+      <td>${num(r, 'retry_min')}</td>
+      <td>${num(r, 'days_without_purchase')}</td>
+      <td>${num(r, 'months_history')}</td>
+      <td>${num(r, 'refresh_min')}</td>
+      <td>${list}</td>
+      <td><button class="btn small" data-save="${r.regionId}">Сохранить</button></td>
+    </tr>`;
+  }).join('');
+  $('autodialTableWrap').innerHTML = `<table>
+    <thead><tr><th>Регион</th><th>Операторы</th><th>Пауза, с</th><th>Попыток в день</th><th>Повтор через, мин</th>
+      <th>Дней без закупки</th><th>Месяцев истории</th><th>Обновлять список, мин</th><th>Список 1С</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+  $('autodialTableWrap').querySelectorAll('[data-save]').forEach((b) => { b.onclick = () => saveAutodial(b.dataset.save); });
+
+  const regionName = (id) => { const r = data.regions.find((x) => x.regionId === id); return r ? r.regionName : id; };
+  const opRow = (o) => {
+    const state = esc(AUTODIAL_STATE[o.state] || o.state) + (o.message ? ' — ' + esc(o.message) : '');
+    return `<tr>
+      <td><b>${esc(o.extension)}</b></td><td>${esc(regionName(o.regionId))}</td>
+      <td>${o.active ? state : '<span class="muted">' + state + '</span>'}</td>
+      <td>${o.current ? esc(o.current.clientName) + ' <span class="muted">' + esc(o.current.phone) + '</span>' : ''}</td>
+      <td>${o.stats.calls} / ${o.stats.answered}</td></tr>`;
+  };
+  $('autodialOpsWrap').innerHTML = data.operators.length
+    ? `<table><thead><tr><th>Внутр.</th><th>Регион</th><th>Состояние</th><th>Сейчас</th><th>Звонков / ответили</th></tr></thead>
+       <tbody>${data.operators.map(opRow).join('')}</tbody></table>`
+    : '<p class="muted">Никто ещё не нажимал «Старт».</p>';
+
+  const sel = $('autodialQueueRegion');
+  const prev = sel.value;
+  sel.innerHTML = data.regions.filter((r) => r.enabled)
+    .map((r) => `<option value="${r.regionId}">${esc(r.regionName)}</option>`).join('')
+    || '<option value="">— нет включённых регионов —</option>';
+  if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+}
+
+async function saveAutodial(regionId) {
+  const body = {};
+  $('autodialTableWrap').querySelectorAll(`[data-r="${regionId}"]`).forEach((inp) => {
+    body[inp.dataset.k] = inp.type === 'checkbox' ? inp.checked : inp.value;
+  });
+  if (body.enabled && !String(body.extensions || '').trim()) {
+    showMsg('autodialMsg', 'err', 'Укажите операторов (внутренние номера) для автообзвона');
+    return;
+  }
+  try {
+    await api('/api/autodial/settings/' + regionId, { method: 'PUT', body: JSON.stringify(body) });
+    showMsg('autodialMsg', 'ok', 'Сохранено');
+    await refreshAutodial();
+  } catch (e) { showMsg('autodialMsg', 'err', e.message); }
+}
+
+const AUTODIAL_RESULT = { answered: 'дозвонились', talked: 'уже говорили сегодня', no_answer: 'не ответил' };
+
+async function showAutodialQueue() {
+  const id = $('autodialQueueRegion').value;
+  if (!id) return;
+  let data;
+  try { data = await api('/api/autodial/queue/' + id); }
+  catch (e) { $('autodialQueueWrap').innerHTML = '<p class="msg err">' + esc(e.message) + '</p>'; return; }
+  const err = data.error ? ' · <span style="color:var(--danger)">' + esc(data.error) + '</span>' : '';
+  const head = `<p class="note">Список из 1С: ${fmtTime(data.fetchedAt)}${err} · клиентов ${data.rows.length}</p>`;
+  if (!data.rows.length) { $('autodialQueueWrap').innerHTML = head; return; }
+  const rows = data.rows.slice(0, 500).map((r, i) => {
+    let status = r.blocked ? '<span class="muted">' + esc(r.blocked) + '</span>' : 'в очереди';
+    if (r.lastResult) {
+      status += '<br><span class="muted">' + esc(AUTODIAL_RESULT[r.lastResult] || r.lastResult)
+        + (r.lastOperator ? ' · ' + esc(r.lastOperator) : '')
+        + (r.lastAttemptAt ? ' · ' + fmtTime(r.lastAttemptAt) : '') + '</span>';
+    }
+    return `<tr>
+      <td>${i + 1}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td>
+      <td>${esc(r.phones.join(', ')) || '<span class="muted">—</span>'}</td>
+      <td>${esc(r.lastPurchase || '')}</td><td>${Math.round(r.avgAmount).toLocaleString('ru-RU')}</td>
+      <td>${r.attempts}</td><td>${status}</td></tr>`;
+  }).join('');
+  $('autodialQueueWrap').innerHTML = head + `<div class="preview-wrap" style="max-height:520px"><table>
+    <thead><tr><th>#</th><th>Код</th><th>Клиент</th><th>Телефоны</th><th>Посл. закупка</th><th>Ср. закупка</th><th>Попыток</th><th>Статус</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+$('refreshAutodialBtn').onclick = refreshAutodial;
+$('autodialQueueBtn').onclick = showAutodialQueue;
+$('autodialReloadBtn').onclick = async () => {
+  const id = $('autodialQueueRegion').value;
+  if (!id) return;
+  $('autodialQueueWrap').innerHTML = '<p class="muted">Запрос к 1С…</p>';
+  try { await api('/api/autodial/refresh/' + id, { method: 'POST' }); } catch (e) { /* ошибка покажется в таблице */ }
+  await showAutodialQueue();
+  await refreshAutodial();
+};

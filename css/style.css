@@ -122,6 +122,32 @@ body {
 .stat-half .stat-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stat-count { color: var(--text-dim); }
 .stat-tile.stat-stale .stat-value { opacity: 0.55; }
+/* Автообзвон (flex + margin, без gap — старый WebKit в 1С). */
+.stat-tile.autodial-tile { border-left-color: var(--accent); }
+.stat-tile.autodial-tile.autodial-on { background: var(--accent-soft); }
+.autodial-body { flex: 1 1 auto; min-width: 0; }
+.autodial-head { display: flex; align-items: center; }
+.autodial-title { flex: 1 1 auto; font-weight: 600; }
+.autodial-actions { flex: 0 0 auto; display: flex; }
+.autodial-actions > * + * { margin-left: 6px; }
+.autodial-btn { padding: 4px 12px; font-size: 13px; min-width: 0; }
+.autodial-status { margin-top: 6px; font-size: 13px; }
+.autodial-queue { margin-top: 2px; font-size: 12px; }
+/* Оператор автообзвона: ручной набор и кнопки «Позвонить» в списках скрыты
+   (сервер всё равно отклоняет такие вызовы). Клавиатура остаётся только для
+   DTMF во время звонка — когда форма набора скрыта (идёт звонок). */
+body.autodial-locked #dialForm,
+body.autodial-locked #dialActions,
+body.autodial-locked #dialForm:not(.hidden) ~ #keypad,
+body.autodial-locked .call-from-history-btn,
+body.autodial-locked .callback-dial-btn,
+body.autodial-locked .note-dial-btn,
+body.autodial-locked .contact-call-btn,
+body.autodial-locked .contact-call-slot-btn,
+body.autodial-locked #tabHistoryBtn { display: none !important; }
+.queue-info { font-size: 12px; color: var(--text-dim); padding: 6px 4px; }
+.queue-row-mine td { background: var(--accent-soft); font-weight: 600; }
+.queue-row-blocked td { color: var(--text-dim); }
 .stat-tile > * + * { margin-left: 12px; }
 
 .stats-bar-actions {

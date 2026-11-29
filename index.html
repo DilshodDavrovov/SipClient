@@ -30,6 +30,7 @@
   <section class="panel history-panel">
     <div class="history-header">
       <div class="history-tabs">
+        <button class="history-tab hidden" id="tabQueueBtn" data-tab="queue">Очередь автообзвона</button>
         <button class="history-tab active" id="tabHistoryBtn" data-tab="history">Мои звонки</button>
         <button class="history-tab" id="tabCallbacksBtn" data-tab="callbacks">Перезвонить позже<span class="tab-badge hidden" id="callbackBadge">0</span></button>
         <button class="history-tab" id="tabNotesBtn" data-tab="notes">Заметки<span class="tab-badge hidden" id="noteBadge">0</span></button>
@@ -80,6 +81,28 @@
         <span id="historyResultsInfo" class="history-results-info"></span>
         <button id="historyLoadMoreBtn" class="btn-link hidden">Показать ещё</button>
       </div>
+    </div>
+
+    <!-- Очередь автообзвона: у операторов автообзвона вместо журнала
+         звонков (см. initAutodial-блок в конце app.js). Позвонить отсюда
+         нельзя — звонит только сам автообзвон. -->
+    <div id="queueView" class="history-table-wrap hidden">
+      <div class="queue-info" id="queueInfo"></div>
+      <table class="history-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Клиент</th>
+            <th>Телефоны</th>
+            <th>Посл. закупка</th>
+            <th>Попыток</th>
+            <th>Статус</th>
+          </tr>
+        </thead>
+        <tbody id="queueBody">
+          <tr class="empty-row"><td colspan="6">Очередь загружается...</td></tr>
+        </tbody>
+      </table>
     </div>
 
     <div id="callbacksView" class="history-table-wrap hidden">
@@ -139,6 +162,23 @@
 
   <div class="side-column">
     <section class="stats-bar">
+      <!-- Автообзвон по очереди: виден только операторам, которым он включён
+           в админке (вкладка «Автообзвон») — см. initAutodial() в app.js и
+           server/src/autodial.js. -->
+      <div class="stat-tile autodial-tile hidden" id="autodialTile">
+        <div class="autodial-body">
+          <div class="autodial-head">
+            <span class="autodial-title">Автообзвон <span id="autodialRegion" class="stat-count"></span></span>
+            <span class="autodial-actions">
+              <button id="autodialStartBtn" class="btn btn-call autodial-btn">Старт</button>
+              <button id="autodialNextBtn" class="btn btn-secondary autodial-btn hidden" title="Не ждать итога звонка и паузы">Дальше</button>
+              <button id="autodialStopBtn" class="btn btn-hangup autodial-btn hidden">Стоп</button>
+            </span>
+          </div>
+          <div class="autodial-status" id="autodialStatus">Линия закрыта</div>
+          <div class="autodial-queue stat-count" id="autodialQueue"></div>
+        </div>
+      </div>
       <div class="stat-tile stat-good">
         <span class="stat-icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg></span>
         <div class="stat-body">

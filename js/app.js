@@ -110,6 +110,10 @@ const el = {
   recordingPlayerClose: document.getElementById('recordingPlayerClose'),
 
   tabHistoryBtn: document.getElementById('tabHistoryBtn'),
+  tabQueueBtn: document.getElementById('tabQueueBtn'),
+  queueView: document.getElementById('queueView'),
+  queueBody: document.getElementById('queueBody'),
+  queueInfo: document.getElementById('queueInfo'),
   tabCallbacksBtn: document.getElementById('tabCallbacksBtn'),
   callbackBadge: document.getElementById('callbackBadge'),
   tabNotesBtn: document.getElementById('tabNotesBtn'),
@@ -778,6 +782,8 @@ function resetHistoryPeriodUi() {
 function switchHistoryTab(tab) {
   currentHistoryTab = tab;
   el.tabHistoryBtn.classList.toggle('active', tab === 'history');
+  el.tabQueueBtn.classList.toggle('active', tab === 'queue');
+  el.queueView.classList.toggle('hidden', tab !== 'queue');
   el.tabCallbacksBtn.classList.toggle('active', tab === 'callbacks');
   el.tabNotesBtn.classList.toggle('active', tab === 'notes');
   el.tabContactsBtn.classList.toggle('active', tab === 'contacts');
@@ -792,7 +798,9 @@ function switchHistoryTab(tab) {
   el.historySearchInput.value = '';
   historySearchQuery = '';
 
-  if (tab === 'history') {
+  if (tab === 'queue') {
+    refreshAutodialQueue();
+  } else if (tab === 'history') {
     el.historySearchInput.placeholder = 'Поиск по номеру или имени...';
     resetHistoryPeriodUi();
     loadHistoryPage(false);
@@ -808,6 +816,7 @@ function switchHistoryTab(tab) {
 }
 
 el.tabHistoryBtn.addEventListener('click', () => switchHistoryTab('history'));
+el.tabQueueBtn.addEventListener('click', () => switchHistoryTab('queue'));
 el.tabCallbacksBtn.addEventListener('click', () => switchHistoryTab('callbacks'));
 el.tabNotesBtn.addEventListener('click', () => switchHistoryTab('notes'));
 el.tabContactsBtn.addEventListener('click', () => switchHistoryTab('contacts'));
@@ -2851,6 +2860,10 @@ function isWebRtcSupported() {
 
 function placeCall() {
   logDebug('callBtn clicked, currentMode=' + currentMode);
+  if (document.body.classList.contains('autodial-locked')) {
+    showToast('Ручные звонки отключены: вы работаете в режиме автообзвона', { error: true });
+    return;
+  }
   const cfg = loadConfig();
   if (!cfg) { logDebug('placeCall: loadConfig() returned null'); return; }
 
@@ -3054,3 +3067,160 @@ function init() {
 }
 
 init();
+
+/* ------------------------------------------------------------------ */
+/* Автообзвон по очереди (плитка «Автообзвон», только AMI-режим).       */
+/* Очередь, попытки и сами вызовы ведёт сервер (server/src/autodial.js); */
+/* окно только жмёт Старт/Стоп/Дальше и раз в 2 с спрашивает состояние — */
+/* этот опрос заодно сообщает серверу, что окно открыто: без него больше */
+/* 60 с сервер сам останавливает автообзвон.                             */
+/* ------------------------------------------------------------------ */
+const autodialEl = {
+  tile: document.getElementById('autodialTile'),
+  region: document.getElementById('autodialRegion'),
+  start: document.getElementById('autodialStartBtn'),
+  next: document.getElementById('autodialNextBtn'),
+  stop: document.getElementById('autodialStopBtn'),
+  status: document.getElementById('autodialStatus'),
+  queue: document.getElementById('autodialQueue'),
+};
+let autodialBusy = false;
+let autodialPolling = false;
+
+function autodialCfg() {
+  const cfg = loadConfig();
+  if (!cfg || cfg.mode === 'webrtc' || !cfg.backendUrl || !cfg.backendToken || !cfg.operatorExt) return null;
+  return cfg;
+}
+
+function autodialStatusText(st) {
+  const cur = st.current;
+  const who = cur ? `${cur.clientName || 'клиент ' + cur.clientCode} (${cur.phone})` : '';
+  switch (st.state) {
+    case 'dialing': return `Звоним: ${who}, попытка ${cur ? cur.attemptNo : ''}. Снимите трубку.`;
+    case 'ringing': return `Вызываем клиента: ${who}, попытка ${cur ? cur.attemptNo : ''}`;
+    case 'in_call': return `Разговор: ${who}`;
+    case 'wrapup': return st.message || 'Выберите итог звонка';
+    case 'pause': return st.pauseLeftSec > 0 ? `Пауза ${st.pauseLeftSec} с до следующего звонка` : 'Ищем следующего клиента...';
+    case 'stopped': return st.message ? 'Остановлен: ' + st.message : 'Линия закрыта';
+    default: return st.message || '';
+  }
+}
+
+function setAutodialLock(locked) {
+  const wasLocked = document.body.classList.contains('autodial-locked');
+  if (locked === wasLocked) return;
+  document.body.classList.toggle('autodial-locked', locked);
+  el.tabQueueBtn.classList.toggle('hidden', !locked);
+  if (locked && currentHistoryTab === 'history') switchHistoryTab('queue');
+  if (!locked && currentHistoryTab === 'queue') switchHistoryTab('history');
+}
+
+let autodialLastQueueAt = 0;
+let autodialLastState = '';
+
+function renderAutodial(st) {
+  setAutodialLock(!!(st && st.manualCallsBlocked));
+  if (!st || !st.available) {
+    autodialEl.tile.classList.add('hidden');
+    return;
+  }
+  // Очередь на вкладке: при каждой смене состояния (новый клиент, итог
+  // звонка) и не реже раза в 15 с.
+  const stateKey = st.state + '|' + (st.current ? st.current.clientCode : '');
+  if (currentHistoryTab === 'queue' && (stateKey !== autodialLastState || Date.now() - autodialLastQueueAt > 15000)) {
+    refreshAutodialQueue();
+  }
+  autodialLastState = stateKey;
+  autodialEl.tile.classList.remove('hidden');
+  autodialEl.tile.classList.toggle('autodial-on', !!st.active);
+  autodialEl.region.textContent = st.region ? '· ' + st.region : '';
+  autodialEl.start.classList.toggle('hidden', !!st.active);
+  autodialEl.stop.classList.toggle('hidden', !st.active);
+  autodialEl.next.classList.toggle('hidden', !(st.active && (st.state === 'wrapup' || st.state === 'pause')));
+  autodialEl.status.textContent = autodialStatusText(st);
+  const qd = st.queue;
+  if (qd) {
+    let text = qd.error && !qd.total
+      ? 'Список из 1С не получен: ' + qd.error
+      : `В очереди ${qd.ready} из ${qd.total} · дозвонились ${qd.done} · попытки исчерпаны ${qd.exhausted}`;
+    if (st.stats && st.stats.calls) text += ` · вы: звонков ${st.stats.calls}, ответили ${st.stats.answered}`;
+    autodialEl.queue.textContent = text;
+  } else {
+    autodialEl.queue.textContent = '';
+  }
+}
+
+function pollAutodial() {
+  const cfg = autodialCfg();
+  if (!cfg) { renderAutodial(null); return; }
+  if (autodialPolling) return;
+  autodialPolling = true;
+  amiFetch(cfg, '/api/autodial/state?extension=' + encodeURIComponent(cfg.operatorExt))
+    .then(renderAutodial)
+    .catch((err) => logDebug('autodial state failed: ' + err.message))
+    .then(() => { autodialPolling = false; });
+}
+
+function autodialAction(action) {
+  const cfg = autodialCfg();
+  if (!cfg || autodialBusy) return;
+  autodialBusy = true;
+  amiFetch(cfg, '/api/autodial/' + action, {
+    method: 'POST',
+    body: JSON.stringify({ extension: cfg.operatorExt }),
+  })
+    .then(renderAutodial)
+    .catch((err) => { autodialEl.status.textContent = 'Ошибка: ' + err.message; })
+    .then(() => { autodialBusy = false; });
+}
+
+autodialEl.start.addEventListener('click', () => autodialAction('start'));
+autodialEl.stop.addEventListener('click', () => autodialAction('stop'));
+autodialEl.next.addEventListener('click', () => autodialAction('next'));
+setInterval(pollAutodial, 2000);
+pollAutodial();
+
+const AUTODIAL_RESULT_LABELS = { answered: 'дозвонились', talked: 'уже говорили сегодня', no_answer: 'не ответил' };
+
+function refreshAutodialQueue() {
+  const cfg = autodialCfg();
+  if (!cfg) return;
+  autodialLastQueueAt = Date.now();
+  amiFetch(cfg, '/api/autodial/myqueue?extension=' + encodeURIComponent(cfg.operatorExt))
+    .then(renderAutodialQueue)
+    .catch((err) => { el.queueInfo.textContent = 'Не удалось загрузить очередь: ' + err.message; });
+}
+
+function renderAutodialQueue(data) {
+  if (!data || !data.available) {
+    el.queueBody.innerHTML = '<tr class="empty-row"><td colspan="6">Автообзвон для вас не включён</td></tr>';
+    el.queueInfo.textContent = '';
+    return;
+  }
+  const when = data.fetchedAt ? new Date(data.fetchedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—';
+  el.queueInfo.textContent = data.error && !data.total
+    ? 'Список из 1С не получен: ' + data.error
+    : `Клиентов в очереди: ${data.total}. Список из 1С обновлён в ${when}. Звонит только автообзвон — нажмите «Старт».`;
+  if (!data.rows.length) {
+    el.queueBody.innerHTML = '<tr class="empty-row"><td colspan="6">Очередь пуста</td></tr>';
+    return;
+  }
+  el.queueBody.innerHTML = data.rows.map((r, i) => {
+    let status = r.mine ? 'звоним вам' : (r.blocked || 'ждёт');
+    if (r.lastResult && !r.mine) {
+      const t = r.lastAttemptAt ? new Date(r.lastAttemptAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
+      status += ` (${AUTODIAL_RESULT_LABELS[r.lastResult] || r.lastResult}${t ? ' ' + t : ''})`;
+    }
+    const cls = r.mine ? 'queue-row-mine' : (r.blocked ? 'queue-row-blocked' : '');
+    const phones = (r.phones || []).map(formatPhoneDisplay).join(', ') || '—';
+    return `<tr class="${cls}">
+      <td>${i + 1}</td>
+      <td>${escapeHtml(r.name || '')}<div class="queue-info">код ${escapeHtml(r.code)}</div></td>
+      <td>${escapeHtml(phones)}</td>
+      <td>${escapeHtml(r.lastPurchase || '')}</td>
+      <td>${r.attempts}</td>
+      <td>${escapeHtml(status)}</td>
+    </tr>`;
+  }).join('');
+}

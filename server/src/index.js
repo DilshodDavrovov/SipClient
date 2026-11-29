@@ -266,17 +266,15 @@ app.get('/api/bookings/stats', requireApiKey, (req, res) => {
 const DIAL_TARGET_RE = /^[0-9+*#]{1,32}$/;
 const EXT_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 
-app.post('/api/call', requireApiKey, async (req, res) => {
-  const { from, to } = req.body || {};
-  if (!EXT_RE.test(String(from || ''))) {
-    return res.status(400).json({ error: 'invalid "from" extension' });
-  }
-  if (!DIAL_TARGET_RE.test(String(to || ''))) {
-    return res.status(400).json({ error: 'invalid "to" number (digits, +, *, # only)' });
-  }
-  if (!amiConnected) {
-    return res.status(503).json({ error: 'AMI not connected' });
-  }
+// Set further down, once the autodial module is initialized.
+let autodial = null;
+
+// Click-to-call: Asterisk first rings the operator's phone, then dials `to`.
+// Shared by POST /api/call and the autodial loop (autodial.js).
+async function originateCall(from, to) {
+  if (!EXT_RE.test(String(from || ''))) return { ok: false, status: 400, error: 'invalid "from" extension' };
+  if (!DIAL_TARGET_RE.test(String(to || ''))) return { ok: false, status: 400, error: 'invalid "to" number (digits, +, *, # only)' };
+  if (!amiConnected) return { ok: false, status: 503, error: 'AMI not connected' };
 
   // Region routing: if this number belongs to a region with an outbound
   // prefix, dial the prefixed target so FreePBX's per-region outbound route
@@ -299,13 +297,23 @@ app.post('/api/call', requireApiKey, async (req, res) => {
     });
     if (region) console.log(`[ami:originate region] "${region.name}" trunk=${region.trunkDid || '?'} ${to} -> ${dialTarget}`);
     console.log('[ami:originate ack]', JSON.stringify(ack));
-    if (ack.Response !== 'Success') {
-      return res.status(502).json({ error: ack.Message || 'Originate rejected by Asterisk' });
-    }
-    res.status(202).json({ queued: true, actionId });
+    if (ack.Response !== 'Success') return { ok: false, status: 502, error: ack.Message || 'Originate rejected by Asterisk' };
+    return { ok: true, actionId };
   } catch (err) {
-    res.status(502).json({ error: err.message });
+    return { ok: false, status: 502, error: err.message };
   }
+}
+
+app.post('/api/call', requireApiKey, async (req, res) => {
+  const { from, to } = req.body || {};
+  // Операторам автообзвона ручной набор запрещён (окно SIP-клиента, вкладка
+  // «Кому звонить» в 1С и т.п.) — им звонит только очередь автообзвона.
+  if (autodial && autodial.isAutodialExtension(String(from || ''))) {
+    return res.status(403).json({ error: 'Ручные звонки отключены: вы работаете в режиме автообзвона' });
+  }
+  const r = await originateCall(from, to);
+  if (!r.ok) return res.status(r.status).json({ error: r.error });
+  res.status(202).json({ queued: true, actionId: r.actionId });
 });
 
 // "Завершить". Must never leave the operator stuck: if the call is no longer
@@ -778,6 +786,23 @@ app.get('/api/sync/status', requireApiKey, (req, res) => res.json(contactsSync.g
 app.post('/api/sync/run', requireApiKey, async (req, res) => {
   const status = await contactsSync.syncNow();
   res.json(status);
+});
+
+/* ------------------------------------------------------------------ */
+/* Autodial ("Старт/Стоп" in the operator window): per-region queue of   */
+/* 1C clients, attempts, one-client-one-operator — see autodial.js.      */
+/* ------------------------------------------------------------------ */
+const { initAutodial, resolveAutodialUrl } = require('./autodial');
+autodial = initAutodial({
+  app,
+  db,
+  requireApiKey,
+  callStore,
+  originate: originateCall,
+  url: resolveAutodialUrl(process.env.ONEC_AUTODIAL_URL, ONEC_URL),
+  login: ONEC_LOGIN,
+  password: ONEC_PASSWORD,
+  onChange: (extension) => broadcast({ type: 'autodial', extension }),
 });
 
 /* ------------------------------------------------------------------ */
