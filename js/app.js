@@ -3081,6 +3081,11 @@ const autodialEl = {
   start: document.getElementById('autodialStartBtn'),
   next: document.getElementById('autodialNextBtn'),
   stop: document.getElementById('autodialStopBtn'),
+  reasons: document.getElementById('autodialReasons'),
+  otherRow: document.getElementById('autodialOtherRow'),
+  otherInput: document.getElementById('autodialOtherInput'),
+  otherOk: document.getElementById('autodialOtherOk'),
+  reasonCancel: document.getElementById('autodialReasonCancel'),
   status: document.getElementById('autodialStatus'),
   queue: document.getElementById('autodialQueue'),
 };
@@ -3138,7 +3143,12 @@ function renderAutodial(st) {
   autodialEl.start.classList.toggle('hidden', !!st.active);
   autodialEl.stop.classList.toggle('hidden', !st.active);
   autodialEl.next.classList.toggle('hidden', !(st.active && (st.state === 'wrapup' || st.state === 'pause')));
-  autodialEl.status.textContent = autodialStatusText(st);
+  if (!st.active) closeStopReasons();
+  let statusText = autodialStatusText(st);
+  if (st.active) {
+    statusText += st.inboundError ? ' · ' + st.inboundError : (st.inboundPaused ? ' · входящие отключены' : '');
+  }
+  autodialEl.status.textContent = statusText;
   const qd = st.queue;
   if (qd) {
     let text = qd.error && !qd.total
@@ -3162,13 +3172,14 @@ function pollAutodial() {
     .then(() => { autodialPolling = false; });
 }
 
-function autodialAction(action) {
+function autodialAction(action, extra) {
   const cfg = autodialCfg();
   if (!cfg || autodialBusy) return;
   autodialBusy = true;
+  const body = Object.assign({ extension: cfg.operatorExt }, extra || {});
   amiFetch(cfg, '/api/autodial/' + action, {
     method: 'POST',
-    body: JSON.stringify({ extension: cfg.operatorExt }),
+    body: JSON.stringify(body),
   })
     .then(renderAutodial)
     .catch((err) => { autodialEl.status.textContent = 'Ошибка: ' + err.message; })
@@ -3176,7 +3187,36 @@ function autodialAction(action) {
 }
 
 autodialEl.start.addEventListener('click', () => autodialAction('start'));
-autodialEl.stop.addEventListener('click', () => autodialAction('stop'));
+// "Стоп" — только с причиной (Обед / Отдых / Ушел домой / Другое + текст).
+function closeStopReasons() {
+  autodialEl.reasons.classList.add('hidden');
+  autodialEl.otherRow.classList.add('hidden');
+  autodialEl.otherInput.value = '';
+}
+autodialEl.stop.addEventListener('click', () => {
+  autodialEl.reasons.classList.toggle('hidden');
+  autodialEl.otherRow.classList.add('hidden');
+});
+autodialEl.reasons.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-reason]');
+  if (!btn) return;
+  if (btn.dataset.reason === 'other') {
+    autodialEl.otherRow.classList.remove('hidden');
+    autodialEl.otherInput.focus();
+    return;
+  }
+  closeStopReasons();
+  autodialAction('stop', { reason: btn.dataset.reason });
+});
+function stopWithOtherReason() {
+  const text = autodialEl.otherInput.value.trim();
+  if (!text) { autodialEl.otherInput.focus(); return; }
+  closeStopReasons();
+  autodialAction('stop', { reason: 'other', comment: text });
+}
+autodialEl.otherOk.addEventListener('click', stopWithOtherReason);
+autodialEl.otherInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') stopWithOtherReason(); });
+autodialEl.reasonCancel.addEventListener('click', closeStopReasons);
 autodialEl.next.addEventListener('click', () => autodialAction('next'));
 setInterval(pollAutodial, 2000);
 pollAutodial();

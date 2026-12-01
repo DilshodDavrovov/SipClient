@@ -34,6 +34,15 @@
  * больше 60 с (окно закрыто), режим тоже останавливается.
  */
 
+// Дополнения (01.12):
+//   - на время "Старт" оператор снимается с входящих: его участие во всех
+//     очередях АТС ставится на паузу (AMI QueuePause, Reason "autodial");
+//     "Стоп"/автоостановка снимает паузу. После перезапуска сервера паузы с
+//     причиной "autodial" без активной сессии снимаются автоматически;
+//   - "Стоп" требует причину: Обед, Отдых, Ушел домой, Другое (+ комментарий);
+//   - каждое нажатие Старт/Стоп (и автоостановка) пишется в autodial_log,
+//     журнал виден в админке.
+
 const { normalizePhone } = require('./db');
 const { delatinizeUrl } = require('./contacts-sync-1c');
 
@@ -50,7 +59,7 @@ const DEFAULTS = {
   retry_min: 30,
   days_without_purchase: 7,
   months_history: 6,
-  refresh_min: 5,
+  refresh_min: 1,
 };
 
 // Ташкент (UTC+5, без перехода на летнее время): "сегодня" для попыток.
@@ -111,6 +120,20 @@ function ensureSchema(sqlite) {
       refresh_min INTEGER,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS autodial_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      extension TEXT NOT NULL,
+      region_id INTEGER,
+      action TEXT NOT NULL,
+      reason TEXT,
+      comment TEXT,
+      auto INTEGER NOT NULL DEFAULT 0,
+      calls INTEGER,
+      answered INTEGER,
+      session_sec INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_autodial_log_at ON autodial_log(at);
     CREATE TABLE IF NOT EXISTS autodial_attempts (
       day TEXT NOT NULL,
       client_code TEXT NOT NULL,
@@ -129,7 +152,9 @@ function ensureSchema(sqlite) {
   `);
 }
 
-function initAutodial({ app, db, requireApiKey, callStore, originate, url, login = '', password = '', timeoutMs = 30000, onChange = () => {}, log = console }) {
+const STOP_REASONS = { lunch: 'Обед', rest: 'Отдых', home: 'Ушел домой', other: 'Другое' };
+
+function initAutodial({ app, db, requireApiKey, callStore, originate, ami = null, isAmiConnected = () => false, url, login = '', password = '', timeoutMs = 30000, onChange = () => {}, log = console }) {
   const sqlite = db.db;
   ensureSchema(sqlite);
   url = delatinizeUrl(url);
@@ -168,6 +193,20 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
       LIMIT 1
     `),
     pruneOld: sqlite.prepare('DELETE FROM autodial_attempts WHERE day < ?'),
+    insertLog: sqlite.prepare(`
+      INSERT INTO autodial_log (at, extension, region_id, action, reason, comment, auto, calls, answered, session_sec)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    logRange: sqlite.prepare(`
+      SELECT l.*, r.name AS region_name FROM autodial_log l LEFT JOIN regions r ON r.id = l.region_id
+      WHERE l.at >= ? AND l.at < ? ORDER BY l.at DESC LIMIT 2000
+    `),
+    // Последнее действие по каждому номеру — найти "Старт" без "Стоп"
+    // (сессии теряются при перезапуске сервера).
+    lastActions: sqlite.prepare(`
+      SELECT l.* FROM autodial_log l
+      JOIN (SELECT extension, MAX(id) AS id FROM autodial_log GROUP BY extension) m ON m.id = l.id
+    `),
   };
 
   function settingsRow(regionId) {
@@ -343,14 +382,97 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
     }
   }
 
-  function stopSession(sess, reason) {
+  function writeLog(sess, action, { reason = null, comment = null, auto = false } = {}) {
+    try {
+      const isStop = action === 'stop';
+      q.insertLog.run(Date.now(), sess.ext, sess.regionId || null, action, reason, comment || null, auto ? 1 : 0,
+        isStop ? sess.stats.calls - (sess.statsAtStart ? sess.statsAtStart.calls : 0) : null,
+        isStop ? sess.stats.answered - (sess.statsAtStart ? sess.statsAtStart.answered : 0) : null,
+        isStop && sess.startedAt ? Math.round((Date.now() - sess.startedAt) / 1000) : null);
+    } catch (err) {
+      log.error('[autodial] log write failed:', err.message);
+    }
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Входящие: пауза оператора во всех очередях на время "Старт"   */
+  /* ------------------------------------------------------------ */
+
+  // Участник очереди этого внутреннего номера: FreePBX держит их как
+  // "Local/403@from-queue/n" (StateInterface "hint:403@ext-local"); прямые
+  // "PJSIP/403" тоже учитываем.
+  function memberMatches(m, ext) {
+    const re = new RegExp(`^(Local/${ext}@|[A-Za-z0-9_]+/${ext}$|hint:${ext}@)`);
+    return re.test(m.Location || m.Interface || '') || re.test(m.StateInterface || '');
+  }
+
+  async function setInboundPaused(ext, paused) {
+    if (!ami || !isAmiConnected()) return { ok: false, error: 'нет связи с АТС (AMI)' };
+    try {
+      const members = (await ami.listQueueMembers()).filter((m) => memberMatches(m, ext));
+      const interfaces = [...new Set(members.map((m) => m.Location || m.Interface).filter(Boolean))];
+      for (const iface of interfaces) {
+        const params = { Interface: iface, Paused: paused ? 'true' : 'false' };
+        if (paused) params.Reason = 'autodial';
+        const ack = await ami.send('QueuePause', params);
+        if (ack.Response !== 'Success') log.warn(`[autodial] QueuePause ${iface} ${paused}: ${ack.Message}`);
+      }
+      const queues = [...new Set(members.map((m) => m.Queue))];
+      log.log(`[autodial] ${ext} ${paused ? 'paused' : 'unpaused'} in queue(s): ${queues.join(', ') || '—'}`);
+      return { ok: true, queues };
+    } catch (err) {
+      log.warn(`[autodial] ${ext} queue pause ${paused} failed: ${err.message}`);
+      return { ok: false, error: err.message };
+    }
+  }
+
+  // После перезапуска сервера / переподключения к АТС: паузы "autodial" у
+  // операторов без активной сессии снимаем, у активных — восстанавливаем
+  // (FreePBX reload сбрасывает паузы статических участников).
+  async function reconcileInboundPauses() {
+    if (!ami || !isAmiConnected()) return;
+    try {
+      const members = await ami.listQueueMembers();
+      for (const m of members) {
+        const loc = m.Location || m.Interface || '';
+        const ext = (loc.match(/^Local\/(\d+)@/) || loc.match(/\/(\d+)$/) || [])[1];
+        if (!ext) continue;
+        const sess = sessions.get(ext);
+        const active = !!(sess && sess.active);
+        const pausedByUs = m.Paused === '1' && m.PausedReason === 'autodial';
+        if (pausedByUs && !active) {
+          await ami.send('QueuePause', { Interface: loc, Paused: 'false' });
+          log.log(`[autodial] unpaused leftover ${loc} in ${m.Queue}`);
+        } else if (active && m.Paused !== '1') {
+          await ami.send('QueuePause', { Interface: loc, Paused: 'true', Reason: 'autodial' });
+        }
+      }
+    } catch (err) {
+      log.warn('[autodial] reconcile queue pauses failed:', err.message);
+    }
+  }
+
+  // Сессии теряются при перезапуске: незакрытые "Старт" закрываем в журнале.
+  (function closeDanglingStarts() {
+    for (const row of q.lastActions.all()) {
+      if (row.action !== 'start') continue;
+      q.insertLog.run(Date.now(), row.extension, row.region_id, 'stop', 'server_restart', null, 1, null, null,
+        Math.round((Date.now() - row.at) / 1000));
+    }
+  })();
+
+  function stopSession(sess, reason, { reasonCode = null, comment = null, auto = true } = {}) {
     sess.active = false;
     if (sess.current && !sess.current.callId) {
-      // Звонок ещё не начался — освобождаем клиента.
+      // Звонок ещё не начался — освобождаем клиента. Идущий звонок
+      // дорабатывается в tick (finishCurrent) и после остановки.
       claims.delete(sess.current.clientCode);
+      sess.current = null;
     }
     setState(sess, 'stopped', reason || '');
     log.log(`[autodial] ${sess.ext} stopped${reason ? ': ' + reason : ''}`);
+    writeLog(sess, 'stop', { reason: reasonCode || (auto ? 'auto' : null), comment: comment || (auto ? reason : null), auto });
+    setInboundPaused(sess.ext, false);
   }
 
   function findRecord(sess) {
@@ -380,6 +502,7 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
     const state = rec ? rec.state : 'lost';
 
     if (state === 'operator_no_answer') {
+      if (!sess.active) return;
       // Клиенту даже не звонили — попытку не считаем.
       sess.operatorMisses += 1;
       if (sess.operatorMisses >= MAX_OPERATOR_MISSES) {
@@ -406,6 +529,10 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
       result: answered ? 'answered' : 'no_answer',
     });
     sess.stats.calls += 1;
+    if (!sess.active) {
+      if (answered) sess.stats.answered += 1;
+      return;
+    }
     if (answered) {
       sess.stats.answered += 1;
       sess.awaitingOutcome = rec.id;
@@ -456,6 +583,13 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
   }
 
   function tickSession(sess) {
+    if (!sess.active && sess.current && !sess.busy) {
+      // Остановлен во время разговора: дописать попытку, когда звонок кончится.
+      const rec = findRecord(sess);
+      if (rec && rec.endedAt) finishCurrent(sess, rec);
+      else if (!rec && Date.now() - sess.current.placedAt > ORIGINATE_LOST_MS) { claims.delete(sess.current.clientCode); sess.current = null; }
+      return;
+    }
     if (!sess.active || sess.busy) return;
     const now = Date.now();
     if (now - sess.lastSeen > HEARTBEAT_TIMEOUT_MS) {
@@ -498,9 +632,14 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
   }
 
   let lastPruneDay = null;
+  let lastReconcileAt = 0;
   function tick() {
     try {
       refreshDueLists();
+      if (Date.now() - lastReconcileAt > 60000) {
+        lastReconcileAt = Date.now();
+        reconcileInboundPauses();
+      }
       for (const sess of sessions.values()) tickSession(sess);
       const today = dayKey();
       if (lastPruneDay !== today) {
@@ -527,6 +666,9 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
       current: null,
       pauseLeftSec: 0,
       stats: sess ? sess.stats : { calls: 0, answered: 0 },
+      inboundPaused: !!(sess && sess.active && sess.inboundPaused),
+      inboundError: sess && sess.active ? sess.inboundError || null : null,
+      stopReasons: STOP_REASONS,
       queue: null,
     };
     if (sess && sess.current) {
@@ -582,22 +724,52 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
     if (!sess.active) {
       Object.assign(sess, {
         active: true, regionId, lastSeen: Date.now(), startedAt: Date.now(), operatorMisses: 0,
-        pauseUntil: 0, awaitingOutcome: null, busy: false,
+        pauseUntil: 0, awaitingOutcome: null, busy: false, inboundPaused: false, inboundError: null,
+        statsAtStart: { ...sess.stats },
       });
       if (!sess.current) sess.current = null;
       setState(sess, 'pause', '');
       log.log(`[autodial] ${ext} started (region ${regionId})`);
-      const entry = lists.get(regionId);
-      if (!entry || !entry.fetchedAt) fetchClients(regionId);
+      writeLog(sess, 'start');
+      // Свежий список из 1С при каждом "Старт" (новые телефоны, брони).
+      fetchClients(regionId);
+      setInboundPaused(ext, true).then((r) => {
+        if (!sess.active) return;
+        sess.inboundPaused = r.ok;
+        sess.inboundError = r.ok ? null : 'Входящие не отключены: ' + r.error;
+        onChange(ext);
+      });
     }
     res.json(sessionJson(ext));
   });
 
   app.post('/api/autodial/stop', requireApiKey, (req, res) => {
     const ext = extParam(req);
+    const reason = String((req.body && req.body.reason) || '');
+    const comment = String((req.body && req.body.comment) || '').trim().slice(0, 300);
+    if (!STOP_REASONS[reason]) return res.status(400).json({ error: 'укажите причину остановки' });
+    if (reason === 'other' && !comment) return res.status(400).json({ error: 'для «Другое» напишите причину' });
     const sess = sessions.get(ext);
-    if (sess && sess.active) stopSession(sess, '');
+    if (sess && sess.active) {
+      stopSession(sess, STOP_REASONS[reason] + (comment ? ': ' + comment : ''), { reasonCode: reason, comment, auto: false });
+    }
     res.json(sessionJson(ext));
+  });
+
+  // Админка: журнал нажатий Старт/Стоп за период (по умолчанию — сегодня).
+  app.get('/api/autodial/log', requireApiKey, (req, res) => {
+    const from = Number(req.query.from) || dayStart();
+    const to = Number(req.query.to) || (from + 86400000);
+    const rows = q.logRange.all(from, to).map((r) => ({
+      at: r.at, extension: r.extension, region: r.region_name || null, action: r.action,
+      reason: r.reason, reasonLabel: STOP_REASONS[r.reason] || (r.reason === 'server_restart' ? 'перезапуск сервера' : r.reason === 'auto' ? 'автоматически' : null),
+      comment: r.comment, auto: !!r.auto, calls: r.calls, answered: r.answered, sessionSec: r.session_sec,
+    }));
+    if (req.query.extension) {
+      const ext = String(req.query.extension);
+      return res.json({ from, to, rows: rows.filter((r) => r.extension === ext) });
+    }
+    res.json({ from, to, rows });
   });
 
   // "Дальше": не ждать выбора итога звонка / пропустить паузу.
@@ -720,7 +892,7 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, url, login
     return !!regionForExtension(ext);
   }
 
-  return { sessionJson, fetchClients, isAutodialExtension };
+  return { sessionJson, fetchClients, isAutodialExtension, reconcileInboundPauses };
 }
 
 // Адрес метода: ONEC_AUTODIAL_URL, иначе рядом с методом синхронизации

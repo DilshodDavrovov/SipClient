@@ -66,7 +66,7 @@ document.querySelectorAll('.tabs button').forEach((b) => {
     b.classList.add('active');
     $('panel-' + b.dataset.tab).classList.add('active');
     if (b.dataset.tab === 'sync') refreshSyncStatus();
-    if (b.dataset.tab === 'autodial') refreshAutodial();
+    if (b.dataset.tab === 'autodial') { refreshAutodial(); showAutodialLog(); }
   };
 });
 
@@ -402,3 +402,38 @@ $('autodialReloadBtn').onclick = async () => {
   await showAutodialQueue();
   await refreshAutodial();
 };
+
+/* Журнал нажатий Старт/Стоп (autodial_log). */
+function fmtDur(sec) {
+  if (sec == null) return '';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h ? `${h} ч ${m} мин` : `${m} мин`;
+}
+
+async function showAutodialLog() {
+  const dateStr = $('autodialLogDate').value;
+  // Дата — по Ташкенту (UTC+5).
+  const from = dateStr ? Date.parse(dateStr + 'T00:00:00+05:00') : '';
+  const ext = $('autodialLogExt').value.trim();
+  let data;
+  try {
+    data = await api('/api/autodial/log?' + (from ? 'from=' + from + '&' : '') + (ext ? 'extension=' + encodeURIComponent(ext) : ''));
+  } catch (e) { $('autodialLogWrap').innerHTML = '<p class="msg err">' + esc(e.message) + '</p>'; return; }
+  if (!data.rows.length) { $('autodialLogWrap').innerHTML = '<p class="muted">Записей нет.</p>'; return; }
+  const rows = data.rows.map((r) => `<tr>
+    <td>${fmtTime(r.at)}</td><td><b>${esc(r.extension)}</b></td><td>${esc(r.region || '')}</td>
+    <td>${r.action === 'start' ? '<span style="color:var(--accent-d)">Старт</span>' : '<span style="color:var(--danger)">Стоп</span>'}</td>
+    <td>${esc(r.reasonLabel || '')}${r.comment ? ' <span class="muted">— ' + esc(r.comment) + '</span>' : ''}</td>
+    <td>${r.action === 'stop' ? fmtDur(r.sessionSec) : ''}</td>
+    <td>${r.action === 'stop' && r.calls != null ? r.calls + ' / ' + r.answered : ''}</td>
+  </tr>`).join('');
+  $('autodialLogWrap').innerHTML = `<div class="preview-wrap" style="max-height:420px"><table>
+    <thead><tr><th>Время</th><th>Внутр.</th><th>Регион</th><th>Действие</th><th>Причина</th><th>Работал</th><th>Звонков / ответили</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+(function initAutodialLogDate() {
+  const d = new Date(Date.now() + 5 * 3600000);
+  $('autodialLogDate').value = d.toISOString().slice(0, 10);
+})();
+$('autodialLogBtn').onclick = showAutodialLog;

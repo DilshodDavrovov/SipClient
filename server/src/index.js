@@ -799,6 +799,8 @@ autodial = initAutodial({
   requireApiKey,
   callStore,
   originate: originateCall,
+  ami,
+  isAmiConnected: () => amiConnected,
   url: resolveAutodialUrl(process.env.ONEC_AUTODIAL_URL, ONEC_URL),
   login: ONEC_LOGIN,
   password: ONEC_PASSWORD,
@@ -839,6 +841,9 @@ callStore.on('update', (record) => {
 });
 callStore.on('incoming', (record) => broadcast({ type: 'incoming', record }));
 ami.on('connected', () => broadcast({ type: 'ami_status', amiConnected: true }));
+// Паузы операторов автообзвона в очередях — привести в порядок после
+// (пере)подключения к АТС (см. reconcileInboundPauses в autodial.js).
+ami.on('connected', () => setTimeout(() => autodial && autodial.reconcileInboundPauses(), 3000));
 ami.on('disconnected', () => broadcast({ type: 'ami_status', amiConnected: false }));
 
 server.listen(Number(HTTP_PORT), () => {

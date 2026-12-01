@@ -146,6 +146,14 @@ body.autodial-locked .contact-call-btn,
 body.autodial-locked .contact-call-slot-btn,
 body.autodial-locked #tabHistoryBtn { display: none !important; }
 .queue-info { font-size: 12px; color: var(--text-dim); padding: 6px 4px; }
+.autodial-reasons { margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-panel); }
+.autodial-reasons-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.autodial-reasons-btns { display: flex; flex-wrap: wrap; }
+.autodial-reasons-btns .btn { margin: 0 6px 6px 0; color: var(--text); }
+.autodial-reasons-other { display: flex; margin-bottom: 6px; }
+.autodial-reasons-other input { flex: 1 1 auto; min-width: 0; margin-right: 6px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.autodial-inbound { font-size: 12px; margin-top: 2px; }
+.autodial-inbound.warn { color: var(--red); }
 .queue-row-mine td { background: var(--accent-soft); font-weight: 600; }
 .queue-row-blocked td { color: var(--text-dim); }
 .stat-tile > * + * { margin-left: 12px; }

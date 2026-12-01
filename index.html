@@ -175,6 +175,20 @@
               <button id="autodialStopBtn" class="btn btn-hangup autodial-btn hidden">Стоп</button>
             </span>
           </div>
+          <div class="autodial-reasons hidden" id="autodialReasons">
+            <div class="autodial-reasons-title">Причина остановки:</div>
+            <div class="autodial-reasons-btns">
+              <button class="btn btn-secondary autodial-btn" data-reason="lunch">Обед</button>
+              <button class="btn btn-secondary autodial-btn" data-reason="rest">Отдых</button>
+              <button class="btn btn-secondary autodial-btn" data-reason="home">Ушел домой</button>
+              <button class="btn btn-secondary autodial-btn" data-reason="other">Другое</button>
+            </div>
+            <div class="autodial-reasons-other hidden" id="autodialOtherRow">
+              <input type="text" id="autodialOtherInput" maxlength="300" placeholder="Напишите причину" />
+              <button class="btn btn-hangup autodial-btn" id="autodialOtherOk">Стоп</button>
+            </div>
+            <button class="btn-link" id="autodialReasonCancel">Отмена</button>
+          </div>
           <div class="autodial-status" id="autodialStatus">Линия закрыта</div>
           <div class="autodial-queue stat-count" id="autodialQueue"></div>
         </div>

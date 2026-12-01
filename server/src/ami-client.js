@@ -174,6 +174,35 @@ class AmiClient extends EventEmitter {
    * (this backend restarting, a network blip) can miss the one Hangup
    * event a call needed to ever be marked ended.
    */
+  // QueueStatus -> [{ Queue, Name, Location, StateInterface, Paused, PausedReason, ... }]
+  listQueueMembers(timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+      if (!this.socket || this.socket.destroyed) {
+        reject(new Error('AMI socket not connected'));
+        return;
+      }
+      const actionId = 'qmembers-' + (++this.actionSeq) + '-' + Date.now();
+      const members = [];
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.removeListener('event:QueueMember', onMember);
+        this.removeListener('event:QueueStatusComplete', onComplete);
+      };
+      const onMember = (evt) => { if (evt.ActionID === actionId) members.push(evt); };
+      const onComplete = (evt) => {
+        if (evt.ActionID !== actionId) return;
+        cleanup();
+        resolve(members);
+      };
+      const timer = setTimeout(() => { cleanup(); reject(new Error('Timed out waiting for QueueStatusComplete')); }, timeoutMs);
+      this.on('event:QueueMember', onMember);
+      this.on('event:QueueStatusComplete', onComplete);
+      this.socket.write(`Action: QueueStatus\r\nActionID: ${actionId}\r\n\r\n`, 'utf8', (err) => {
+        if (err) { cleanup(); reject(err); }
+      });
+    });
+  }
+
   listActiveChannels(timeoutMs = 10000) {
     return new Promise((resolve, reject) => {
       if (!this.socket || this.socket.destroyed) {
