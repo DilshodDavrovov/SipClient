@@ -228,7 +228,16 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, ami = null
   /* Список клиентов из 1С                                         */
   /* ------------------------------------------------------------ */
 
-  async function fetchClients(regionId) {
+  // Параллельные запросы того же региона ждут уже идущий.
+  const inflight = new Map();
+  function fetchClients(regionId) {
+    if (inflight.has(regionId)) return inflight.get(regionId);
+    const p = fetchClientsNow(regionId).finally(() => inflight.delete(regionId));
+    inflight.set(regionId, p);
+    return p;
+  }
+
+  async function fetchClientsNow(regionId) {
     const region = q.region.get(regionId);
     const s = settingsRow(regionId);
     const entry = lists.get(regionId) || { clients: [], fetchedAt: null, error: null, loading: false };
@@ -879,6 +888,19 @@ function initAutodial({ app, db, requireApiKey, callStore, originate, ami = null
         lastAttemptAt: r.attempt ? r.attempt.last_attempt_at : null,
       })),
     });
+  });
+
+  // Окно оператора: «Обновить список» — перечитать клиентов региона из 1С
+  // сейчас (новые телефоны, брони). Не чаще раза в 10 с на регион.
+  app.post('/api/autodial/myqueue/refresh', requireApiKey, async (req, res) => {
+    const ext = extParam(req);
+    const regionId = regionForExtension(ext);
+    if (!regionId) return res.status(403).json({ error: 'для этого внутреннего номера автообзвон не включён' });
+    const entry = lists.get(regionId);
+    if (!(entry && entry.fetchedAt && Date.now() - entry.fetchedAt < 10000)) await fetchClients(regionId);
+    const e = lists.get(regionId);
+    if (e && e.error) return res.status(502).json({ error: e.error });
+    res.json({ count: e ? e.clients.length : 0, fetchedAt: e ? e.fetchedAt : null });
   });
 
   app.post('/api/autodial/refresh/:regionId', requireApiKey, async (req, res) => {

@@ -3264,3 +3264,20 @@ function renderAutodialQueue(data) {
     </tr>`;
   }).join('');
 }
+
+// «Обновить список»: перечитать клиентов региона из 1С (новые телефоны).
+const queueRefreshBtn = document.getElementById('queueRefreshBtn');
+queueRefreshBtn.addEventListener('click', () => {
+  const cfg = autodialCfg();
+  if (!cfg || queueRefreshBtn.disabled) return;
+  queueRefreshBtn.disabled = true;
+  const label = queueRefreshBtn.textContent;
+  queueRefreshBtn.textContent = 'Обновляем...';
+  amiFetch(cfg, '/api/autodial/myqueue/refresh', {
+    method: 'POST',
+    body: JSON.stringify({ extension: cfg.operatorExt }),
+  })
+    .then((r) => { showToast(`Список обновлён из 1С: ${r.count} клиентов`); refreshAutodialQueue(); pollAutodial(); })
+    .catch((err) => showToast('Не удалось обновить список: ' + err.message, { error: true }))
+    .then(() => { queueRefreshBtn.disabled = false; queueRefreshBtn.textContent = label; });
+});

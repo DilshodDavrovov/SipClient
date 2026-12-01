@@ -87,7 +87,10 @@
          звонков (см. initAutodial-блок в конце app.js). Позвонить отсюда
          нельзя — звонит только сам автообзвон. -->
     <div id="queueView" class="history-table-wrap hidden">
-      <div class="queue-info" id="queueInfo"></div>
+      <div class="queue-toolbar">
+        <div class="queue-info" id="queueInfo"></div>
+        <button class="btn-sm btn-secondary" id="queueRefreshBtn" title="Перечитать клиентов и телефоны из 1С">Обновить список</button>
+      </div>
       <table class="history-table">
         <thead>
           <tr>

@@ -154,6 +154,9 @@ body.autodial-locked #tabHistoryBtn { display: none !important; }
 .autodial-reasons-other input { flex: 1 1 auto; min-width: 0; margin-right: 6px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .autodial-inbound { font-size: 12px; margin-top: 2px; }
 .autodial-inbound.warn { color: var(--red); }
+.queue-toolbar { display: flex; align-items: center; }
+.queue-toolbar .queue-info { flex: 1 1 auto; }
+.queue-toolbar .btn-sm { flex: 0 0 auto; margin-left: 8px; }
 .queue-row-mine td { background: var(--accent-soft); font-weight: 600; }
 .queue-row-blocked td { color: var(--text-dim); }
 .stat-tile > * + * { margin-left: 12px; }
